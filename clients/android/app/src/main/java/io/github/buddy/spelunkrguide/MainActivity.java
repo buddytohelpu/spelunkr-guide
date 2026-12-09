@@ -6,9 +6,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,15 +26,22 @@ import android.widget.Toast;
 import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.regex.Pattern;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String LOCAL_HOST = "appassets.androidplatform.net";
+    private static final String BROADCAST_ORIGIN = "https://spelunkr.tv";
+    private static final Pattern BROADCAST_PATH = Pattern.compile("^/broadcast/[a-zA-Z0-9_./-]+\\.json$");
     private WebView web;
-    private AudioManager audio;
-    private AudioFocusRequest audioFocus;
     private boolean resumed;
     private boolean television;
     private boolean watching;
@@ -96,7 +100,12 @@ public final class MainActivity extends Activity {
         }
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return assets.shouldInterceptRequest(request.getUrl());
+                Uri uri = request.getUrl();
+                if ("https".equals(uri.getScheme()) && LOCAL_HOST.equals(uri.getHost())
+                        && uri.getPath() != null && uri.getPath().startsWith("/broadcast/")) {
+                    return fetchBroadcast(uri.getPath(), request.getMethod());
+                }
+                return assets.shouldInterceptRequest(uri);
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -110,15 +119,34 @@ public final class MainActivity extends Activity {
         });
         web.requestFocus();
         web.loadUrl("https://" + LOCAL_HOST + "/assets/web/index.html?native=android" + (television ? "&tv=1" : ""));
-        audio = (AudioManager) getSystemService(AUDIO_SERVICE);
-        audioFocus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
-                .setOnAudioFocusChangeListener(focus -> {
-                    if (focus == AudioManager.AUDIOFOCUS_GAIN && resumed) call("resume");
-                    else if (focus < 0) call("suspend");
-                }).build();
+        // Audio focus is left to the WebView: its own focus request used to arrive here as a 'loss', which suspended the
+        // broadcast and cancelled the tune in a loop, so video never started.
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
+    }
+
+    /** Serves /broadcast/*.json on the app's own origin by reading the same file from spelunkr.tv, so no CORS applies. */
+    private static WebResourceResponse fetchBroadcast(String path, String method) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        if (!"GET".equals(method) || path.contains("..") || !BROADCAST_PATH.matcher(path).matches()) {
+            return new WebResourceResponse("text/plain", "utf-8", 400, "Bad Request", headers, new java.io.ByteArrayInputStream(new byte[0]));
+        }
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(BROADCAST_ORIGIN + path).openConnection();
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(12000);
+            connection.setRequestProperty("Accept", "application/json");
+            int status = connection.getResponseCode();
+            InputStream body = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
+            if (body == null) body = new java.io.ByteArrayInputStream(new byte[0]);
+            String reason = connection.getResponseMessage();
+            return new WebResourceResponse("application/json", "utf-8", status,
+                    reason == null || reason.isEmpty() ? "OK" : reason, headers, body);
+        } catch (IOException offline) {
+            if (connection != null) connection.disconnect();
+            return new WebResourceResponse("text/plain", "utf-8", 502, "Bad Gateway", headers, new java.io.ByteArrayInputStream(new byte[0]));
+        }
     }
 
     private void call(String method) {
@@ -181,14 +209,12 @@ public final class MainActivity extends Activity {
         resumed = true;
         applyFullscreen();
         if (web != null) { web.onResume(); call("resume"); }
-        if (audio != null && audioFocus != null) audio.requestAudioFocus(audioFocus);
     }
 
     @Override protected void onPause() {
         resumed = false;
         call("suspend");
         if (web != null) web.onPause();
-        if (audio != null && audioFocus != null) audio.abandonAudioFocusRequest(audioFocus);
         super.onPause();
     }
 
