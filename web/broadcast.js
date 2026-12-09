@@ -1,7 +1,12 @@
 import { buildPlaylist, hydrateVersion, resolveAt } from './vendor/schedule-engine.js';
 
-export const LIVE_BASE = 'https://jbuopkuluyfjwgsrigry.supabase.co/storage/v1/object/public/broadcast/';
-export const SNAPSHOT_BASE = 'https://spelunkr.tv/broadcast/';
+// Inside the Android app the web engine may not read spelunkr.tv directly (the site sends no CORS header, and the old
+// Supabase address now answers 400). The app serves /broadcast/ on its own origin and fetches spelunkr.tv natively.
+const IN_ANDROID_APP = typeof location !== 'undefined' && location.hostname === 'appassets.androidplatform.net';
+export const LIVE_BASE = IN_ANDROID_APP
+  ? `${location.origin}/broadcast/`
+  : 'https://jbuopkuluyfjwgsrigry.supabase.co/storage/v1/object/public/broadcast/';
+export const SNAPSHOT_BASE = IN_ANDROID_APP ? `${location.origin}/broadcast/` : 'https://spelunkr.tv/broadcast/';
 export const MAX_ENGINE = 5;
 const archiveFile = (id, file) => `https://archive.org/download/${encodeURIComponent(id)}/${file.split('/').map(encodeURIComponent).join('/')}`;
 
